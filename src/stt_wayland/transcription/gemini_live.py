@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 PCM_MIME_TYPE: Final[str] = "audio/pcm;rate=16000"
 LIVE_API_VERSION: Final[str] = "v1beta"
-LIVE_MODEL_DEFAULT: Final[str] = "gemini-3.5-transcribe-live"
+LIVE_MODEL_DEFAULT: Final[str] = "gemini-2.5-flash-native-audio-latest"
 FINALIZE_TIMEOUT: Final[float] = 3.0
 STOP_JOIN_TIMEOUT: Final[float] = 5.0
 _ATTACH_PUNCT: Final[frozenset[str]] = frozenset(".,!?;:)]}'\"")

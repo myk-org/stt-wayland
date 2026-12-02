@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from stt_wayland.config import STT_MODE_LIVE, Config
+from stt_wayland.config import LIVE_MODEL_DEFAULT, STT_MODE_LIVE, Config
 from stt_wayland.daemon import STTDaemon
 from stt_wayland.state_machine import Event, State
 
@@ -47,7 +47,7 @@ def _build_live_daemon(
         runtime_dir=tmp_path,
         max_recording_duration=300.0,
         mode=STT_MODE_LIVE,
-        live_model="gemini-3.5-transcribe-live",
+        live_model=LIVE_MODEL_DEFAULT,
         language="en-US",
         live_clipboard=live_clipboard,
     )

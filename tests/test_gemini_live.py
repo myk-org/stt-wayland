@@ -14,6 +14,7 @@ from google.genai import types
 
 from stt_wayland.transcription.gemini_live import (
     LIVE_API_VERSION,
+    LIVE_MODEL_DEFAULT,
     PCM_MIME_TYPE,
     GeminiLiveTranscriber,
     TranscriptDeltaTracker,
@@ -258,8 +259,8 @@ class TestGeminiLiveTranscriberStreaming:
 
         @asynccontextmanager
         async def _connect(*, model: str, config: types.LiveConnectConfig) -> AsyncIterator[_FakeSession]:
-            assert model == "gemini-3.5-transcribe-live"
-            assert config.response_modalities == [types.Modality.TEXT]
+            assert model == LIVE_MODEL_DEFAULT
+            assert config.response_modalities == [types.Modality.AUDIO]
             yield _FakeSession()
 
         self._attach_live_connect(mock_client_cls, _connect)

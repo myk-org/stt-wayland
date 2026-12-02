@@ -183,7 +183,7 @@ State Machine: IDLE (ready for next recording)
 | `GEMINI_API_KEY` | Yes | - | Google Gemini API key |
 | `STT_MODE` | No | `batch` | Transcription mode: `batch` or `live` |
 | `STT_MODEL` | No | `gemini-2.5-flash` | Gemini model for batch mode |
-| `GEMINI_LIVE_MODEL` | No | `gemini-3.5-transcribe-live` | Gemini Live API model for live mode (native-audio Live models also supported) |
+| `GEMINI_LIVE_MODEL` | No | `gemini-2.5-flash-native-audio-latest` | Gemini Live API model for live mode. Default streams word-by-word `input_transcription` deltas in real time while speaking; other Live models such as `gemini-3.5-transcribe-live` or `gemini-4-live` buffer finalized transcripts until pauses or end-of-speech. |
 | `STT_LANGUAGE` | No | - | Optional BCP-47 language hint for live mode (e.g., `en-US`) |
 | `STT_LIVE_CLIPBOARD` | No | `false` | Copy full accumulated live transcript to clipboard on stop (`true`/`false`) |
 | `STT_MAX_RECORDING` | No | `300` | Maximum recording duration in seconds before auto-stop |

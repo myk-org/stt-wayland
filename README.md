@@ -83,7 +83,7 @@ Create a `.env` file in the project root:
 GEMINI_API_KEY=your_api_key_here
 STT_MODEL=gemini-2.5-flash                # Optional, default batch model
 STT_MODE=batch                            # Optional, "batch" (default) or "live"
-GEMINI_LIVE_MODEL=gemini-3.5-transcribe-live  # Optional, default Live API model
+GEMINI_LIVE_MODEL=gemini-2.5-flash-native-audio-latest  # Optional, default Live API model
 STT_LANGUAGE=en-US                        # Optional, BCP-47 language hint for live mode
 STT_LIVE_CLIPBOARD=false                  # Optional, copy full live transcript to clipboard on stop
 STT_MAX_RECORDING=300                     # Optional, max recording duration in seconds (default: 300 = 5 minutes)
@@ -162,7 +162,7 @@ In live mode, `pw-record` or `parecord` streams raw 16 kHz mono 16-bit PCM direc
 
 **Environment variables:**
 - `STT_MODE`: `batch` (default) or `live`
-- `GEMINI_LIVE_MODEL`: Live API model (default: `gemini-3.5-transcribe-live`; native-audio Live models are also supported)
+- `GEMINI_LIVE_MODEL`: Live API model (default: `gemini-2.5-flash-native-audio-latest`). This model is the default because it streams word-by-word `input_transcription` deltas in real time while you speak. Other Live models such as `gemini-3.5-transcribe-live` or `gemini-4-live` also work, but they buffer finalized transcripts until pauses or end-of-speech.
 - `STT_LANGUAGE`: Optional BCP-47 language hint (for example, `en-US`)
 - `STT_LIVE_CLIPBOARD`: Set to `true` (default: `false`) to copy the full accumulated live transcript to the clipboard when recording stops
 

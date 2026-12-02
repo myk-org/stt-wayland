@@ -17,7 +17,7 @@ MAX_RECORDING_DURATION_DEFAULT: Final[float] = 300.0  # 5 minutes
 STT_MODE_BATCH: Final[str] = "batch"
 STT_MODE_LIVE: Final[str] = "live"
 VALID_STT_MODES: Final[frozenset[str]] = frozenset({STT_MODE_BATCH, STT_MODE_LIVE})
-LIVE_MODEL_DEFAULT: Final[str] = "gemini-3.5-transcribe-live"
+LIVE_MODEL_DEFAULT: Final[str] = "gemini-2.5-flash-native-audio-latest"
 ERR_INVALID_MODE: Final[str] = "Invalid STT_MODE '{mode}'. Must be one of: batch, live."
 
 
