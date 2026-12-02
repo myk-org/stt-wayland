@@ -14,6 +14,11 @@ if TYPE_CHECKING:
 
 ERR_NO_API_KEY: Final[str] = "GEMINI_API_KEY environment variable is required. Set it in .env or export it."
 MAX_RECORDING_DURATION_DEFAULT: Final[float] = 300.0  # 5 minutes
+STT_MODE_BATCH: Final[str] = "batch"
+STT_MODE_LIVE: Final[str] = "live"
+VALID_STT_MODES: Final[frozenset[str]] = frozenset({STT_MODE_BATCH, STT_MODE_LIVE})
+LIVE_MODEL_DEFAULT: Final[str] = "gemini-3.5-transcribe-live"
+ERR_INVALID_MODE: Final[str] = "Invalid STT_MODE '{mode}'. Must be one of: batch, live."
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,13 +29,17 @@ class Config:
     model: str
     runtime_dir: Path
     max_recording_duration: float
+    mode: str = STT_MODE_BATCH
+    live_model: str = LIVE_MODEL_DEFAULT
+    language: str | None = None
+    live_clipboard: bool = False
 
     @classmethod
     def from_env(cls) -> Self:
         """Load configuration from environment variables.
 
         Raises:
-            ValueError: If GEMINI_API_KEY is not set.
+            ValueError: If GEMINI_API_KEY is not set or STT_MODE is invalid.
 
         """
         load_dotenv()
@@ -56,12 +65,30 @@ class Config:
         else:
             max_recording_duration = MAX_RECORDING_DURATION_DEFAULT
 
+        mode = os.getenv("STT_MODE", STT_MODE_BATCH).strip().lower()
+        if mode not in VALID_STT_MODES:
+            msg = ERR_INVALID_MODE.format(mode=mode)
+            raise ValueError(msg)
+
+        live_model = (os.getenv("GEMINI_LIVE_MODEL") or "").strip() or LIVE_MODEL_DEFAULT
+        language = (os.getenv("STT_LANGUAGE") or "").strip() or None
+        live_clipboard = (os.getenv("STT_LIVE_CLIPBOARD") or "").strip().lower() in {"1", "true", "yes", "on"}
+
         return cls(
             api_key=api_key,
             model=model,
             runtime_dir=runtime_dir,
             max_recording_duration=max_recording_duration,
+            mode=mode,
+            live_model=live_model,
+            language=language,
+            live_clipboard=live_clipboard,
         )
+
+    @property
+    def is_live(self) -> bool:
+        """Whether live streaming STT mode is configured."""
+        return self.mode == STT_MODE_LIVE
 
     @property
     def pid_file(self) -> Path:

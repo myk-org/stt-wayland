@@ -16,8 +16,9 @@ if TYPE_CHECKING:
     from typing import Final
 
 from .audio import AudioRecorder
-from .config import Config
+from .config import STT_MODE_LIVE, Config
 from .output import (
+    copy_to_clipboard,
     notify_error,
     notify_recording_auto_stopped,
     notify_recording_started,
@@ -27,7 +28,7 @@ from .output import (
     type_text,
 )
 from .state_machine import Event, State, StateMachine
-from .transcription import GeminiTranscriber
+from .transcription import GeminiLiveTranscriber, GeminiTranscriber
 
 # Error messages
 ERR_DAEMON_RUNNING: Final[str] = "Daemon already running with PID {pid}. PID file: {pid_file}"
@@ -45,6 +46,7 @@ class STTDaemon:
         format_output: bool = False,
         instruction_keyword: str | None = None,
         ask_keyword: str | None = None,
+        live: bool = False,
     ) -> None:
         """Initialize daemon.
 
@@ -54,23 +56,44 @@ class STTDaemon:
             format_output: Enable plain-text formatting of refined output.
             instruction_keyword: Keyword to separate content from AI instructions.
             ask_keyword: Keyword at start of speech to trigger AI query mode.
+            live: Enable live streaming STT mode using Gemini Live API.
 
         """
         self.config = config
+        self._live: bool = live or (config.mode == STT_MODE_LIVE)
+        if self._live and any((refine, format_output, instruction_keyword, ask_keyword)):
+            msg = "Live mode cannot be combined with refine, format_output, instruction_keyword, or ask_keyword"
+            raise ValueError(msg)
+
         self.state_machine = StateMachine()
         self.recorder = AudioRecorder()
-        self.transcriber = GeminiTranscriber(
-            api_key=config.api_key,
-            model=config.model,
-            refine=refine,
-            format_output=format_output,
-            instruction_keyword=instruction_keyword,
-            ask_keyword=ask_keyword,
-        )
+        self._live_transcriber: GeminiLiveTranscriber | None = None
+        self._batch_transcriber: GeminiTranscriber | None = None
+        self.transcriber: GeminiTranscriber | GeminiLiveTranscriber
+        if self._live:
+            self._live_transcriber = GeminiLiveTranscriber(
+                api_key=config.api_key,
+                model=config.live_model,
+                language=config.language,
+            )
+            self.transcriber = self._live_transcriber
+        else:
+            self._batch_transcriber = GeminiTranscriber(
+                api_key=config.api_key,
+                model=config.model,
+                refine=refine,
+                format_output=format_output,
+                instruction_keyword=instruction_keyword,
+                ask_keyword=ask_keyword,
+            )
+            self.transcriber = self._batch_transcriber
+
         self._logger = logging.getLogger(__name__)
         self._audio_path: Path | None = None
         self._transcribed_text: str | None = None
         self._recording_start_time: float | None = None
+        self._live_deltas: list[str] = []
+        self._live_error_msg: str | None = None
 
         # Signal flags (async-safe)
         self._toggle_requested = False
@@ -175,12 +198,69 @@ class STTDaemon:
         except Exception:
             self._logger.exception("Failed to remove PID file")
 
+    def _handle_live_delta(self, delta: str) -> None:
+        """Type an incremental transcript delta during live mode."""
+        if not delta:
+            return
+        self._live_deltas.append(delta)
+        try:
+            if "\n" in delta:
+                paste_text(delta)
+            else:
+                type_text(delta)
+        except Exception:
+            self._logger.exception("Failed to type text")
+            self._live_error_msg = "Failed to type text"
+
+    def _handle_live_error(self, exc: Exception) -> None:
+        """Record an asynchronous error from live transcription."""
+        self._logger.error("Live transcription failed: %s", exc)
+        self._live_error_msg = f"Live transcription failed: {exc}"
+
+    def _abort_live_recording(self, message: str) -> None:
+        """Abort an active live recording/transcription after an error."""
+        if self.recorder.is_streaming():
+            try:
+                self.recorder.stop_streaming()
+            except Exception:
+                self._logger.exception("Failed to stop streaming recorder")
+        if self._live_transcriber is not None:
+            try:
+                self._live_transcriber.cancel()
+            except Exception:
+                self._logger.exception("Failed to cancel live transcriber")
+        self._recording_start_time = None
+        self._live_deltas = []
+        notify_error(message)
+        self.state_machine.set_state(State.IDLE)
+
     # State transition handlers
     def _start_recording(self) -> None:
         """Start recording (IDLE → RECORDING)."""
         self._logger.info("Starting recording")
         try:
-            self.recorder.start_recording()
+            if self._live:
+                if self._live_transcriber is None:
+                    msg = "Live transcriber is not initialized"
+                    raise RuntimeError(msg)
+                self._live_deltas = []
+                self._live_error_msg = None
+                self.recorder.start_streaming()
+                try:
+                    self._live_transcriber.start_streaming(
+                        self.recorder,
+                        on_delta=self._handle_live_delta,
+                        on_error=self._handle_live_error,
+                    )
+                except Exception:
+                    if self.recorder.is_streaming():
+                        try:
+                            self.recorder.stop_streaming()
+                        except Exception:
+                            self._logger.exception("Failed to stop streaming recorder")
+                    raise
+            else:
+                self.recorder.start_recording()
             self._recording_start_time = time.monotonic()
             self.state_machine.set_state(State.RECORDING)
             notify_recording_started()
@@ -193,6 +273,29 @@ class STTDaemon:
         """Stop recording (RECORDING → TRANSCRIBING)."""
         self._logger.info("Stopping recording")
         self._recording_start_time = None
+        if self._live:
+            try:
+                self.recorder.stop_streaming()
+                self.state_machine.set_state(State.TRANSCRIBING)
+                notify_recording_stopped()
+                self.state_machine.transition(Event.RECORDING_STOPPED)
+            except Exception:
+                self._logger.exception("Failed to stop recording")
+                if self.recorder.is_streaming():
+                    try:
+                        self.recorder.stop_streaming()
+                    except Exception:
+                        self._logger.exception("Failed to force-stop streaming recorder")
+                if self._live_transcriber is not None:
+                    try:
+                        self._live_transcriber.cancel()
+                    except Exception:
+                        self._logger.exception("Failed to cancel live transcriber")
+                notify_error("Failed to stop recording")
+                self.state_machine.transition(Event.ERROR)
+                self.state_machine.set_state(State.IDLE)
+            return
+
         try:
             self._audio_path = self.recorder.stop_recording()
             self.state_machine.set_state(State.TRANSCRIBING)
@@ -212,16 +315,52 @@ class STTDaemon:
             self.state_machine.set_state(State.IDLE)
 
     def _transcribe_audio(self) -> None:
-        """Transcribe audio (TRANSCRIBING → TYPING)."""
+        """Transcribe audio (TRANSCRIBING → TYPING in batch mode, TRANSCRIBING → IDLE in live mode)."""
+        if self._live:
+            if self._live_transcriber is None:
+                self._logger.error("Live transcriber is not initialized")
+                notify_error("Transcription failed")
+                self.state_machine.set_state(State.IDLE)
+                return
+
+            self._logger.info("Finalizing live transcription")
+            try:
+                full_text = self._live_transcriber.stop_streaming()
+                if self.config.live_clipboard and full_text:
+                    try:
+                        copy_to_clipboard(full_text)
+                    except Exception:
+                        self._logger.exception("Failed to copy live transcript to clipboard")
+                self.state_machine.set_state(State.IDLE)
+                if full_text:
+                    notify_transcription_complete()
+                else:
+                    self._logger.info("No speech detected during live transcription")
+            except Exception:
+                self._logger.exception("Transcription failed")
+                notify_error("Transcription failed")
+                self.state_machine.transition(Event.ERROR)
+                self.state_machine.set_state(State.IDLE)
+            finally:
+                self._live_deltas = []
+                self._live_error_msg = None
+            return
+
         if not self._audio_path:
             self._logger.error("No audio file to transcribe")
             notify_error("No audio file to transcribe")
             self.state_machine.set_state(State.IDLE)
             return
 
+        if self._batch_transcriber is None:
+            self._logger.error("Batch transcriber is not initialized")
+            notify_error("Transcription failed")
+            self.state_machine.set_state(State.IDLE)
+            return
+
         self._logger.info("Transcribing %s", self._audio_path)
         try:
-            self._transcribed_text = self.transcriber.transcribe(self._audio_path)
+            self._transcribed_text = self._batch_transcriber.transcribe(self._audio_path)
             self.state_machine.set_state(State.TYPING)
             # Immediately trigger typing
             self.state_machine.transition(Event.TRANSCRIPTION_COMPLETE)
@@ -301,6 +440,13 @@ class STTDaemon:
                     self._log_memory_usage()
                     loop_count = 0
 
+                # Handle asynchronous live transcription errors
+                if self._live_error_msg is not None:
+                    err_msg = self._live_error_msg
+                    self._live_error_msg = None
+                    if self.state_machine.state in {State.RECORDING, State.TRANSCRIBING}:
+                        self._abort_live_recording(err_msg)
+
                 # Process signal flags (async-safe pattern)
                 if self._toggle_requested:
                     self._toggle_requested = False
@@ -342,7 +488,10 @@ class STTDaemon:
         # Stop recording if in progress
         if self.recorder.is_recording():
             try:
-                self.recorder.stop_recording()
+                if self.recorder.is_streaming():
+                    self.recorder.stop_streaming()
+                else:
+                    self.recorder.stop_recording()
             except Exception:
                 self._logger.exception("Error stopping recorder")
 
@@ -362,6 +511,7 @@ def run(
     format_output: bool = False,
     instruction_keyword: str | None = None,
     ask_keyword: str | None = None,
+    live: bool = False,
 ) -> NoReturn:
     """Run the STT daemon.
 
@@ -370,6 +520,7 @@ def run(
         format_output: Enable plain-text formatting of refined output.
         instruction_keyword: Keyword to separate content from AI instructions.
         ask_keyword: Keyword at start of speech to trigger AI query mode.
+        live: Enable live streaming STT mode using Gemini Live API.
 
     """
     # Setup logging
@@ -396,6 +547,7 @@ def run(
             format_output=format_output,
             instruction_keyword=instruction_keyword,
             ask_keyword=ask_keyword,
+            live=live,
         )
     except ValueError:
         logger.exception("Configuration error")
