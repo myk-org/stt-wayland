@@ -438,3 +438,50 @@ class TestGeminiLiveTranscriberStreaming:
         assert session_exited.wait(timeout=2.0)
         assert transcriber.is_streaming() is False
         assert errors == []
+
+    @patch("stt_wayland.transcription.gemini_live.genai.Client")
+    def test_multi_turn_receive_recreates_iterator_after_turn_complete(self, mock_client_cls: MagicMock) -> None:
+        """Test session.receive() ending on turn_complete re-subscribes for subsequent turns."""
+        second_turn_done = threading.Event()
+        receive_calls = 0
+
+        class _GatedRecorder:
+            def read_chunk(self, timeout: float = 0.2) -> bytes | None:
+                if not second_turn_done.wait(timeout=timeout):
+                    return b"\x00\x01"
+                return None
+
+        class _MultiTurnSession:
+            async def send_realtime_input(self, **_kwargs: Any) -> None:
+                return None
+
+            async def receive(self) -> AsyncIterator[SimpleNamespace]:
+                nonlocal receive_calls
+                receive_calls += 1
+                if receive_calls == 1:
+                    yield _make_transcription_response("First turn", turn_complete=True)
+                elif receive_calls == 2:
+                    yield _make_transcription_response("Second turn", turn_complete=True)
+                else:
+                    return
+
+        @asynccontextmanager
+        async def _connect(**_kwargs: Any) -> AsyncIterator[_MultiTurnSession]:
+            yield _MultiTurnSession()
+
+        self._attach_live_connect(mock_client_cls, _connect)
+        deltas: list[str] = []
+
+        def _on_delta(delta: str) -> None:
+            deltas.append(delta)
+            if "Second turn" in delta:
+                second_turn_done.set()
+
+        transcriber = GeminiLiveTranscriber(api_key="test-key", finalize_timeout=0.5)
+        transcriber.start_streaming(cast(Any, _GatedRecorder()), on_delta=_on_delta)
+        assert second_turn_done.wait(timeout=2.0)
+        full_text = transcriber.stop_streaming()
+
+        assert receive_calls >= 2
+        assert deltas == ["First turn", " Second turn"]
+        assert full_text == "First turn Second turn"

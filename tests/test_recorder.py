@@ -93,7 +93,7 @@ class TestAudioRecorderStreamingCommands:
             recorder.stop_streaming()
 
         mock_popen.assert_called_once_with(
-            ["pw-record", "--rate", "16000", "--channels", "1", "--format", "s16", "-"],
+            ["pw-record", "--raw", "--rate", "16000", "--channels", "1", "--format", "s16", "-"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )

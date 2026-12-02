@@ -169,6 +169,7 @@ class AudioRecorder:
         if self._recorder_cmd == "pw-record":
             cmd = [
                 "pw-record",
+                "--raw",
                 "--rate",
                 str(STREAM_SAMPLE_RATE),
                 "--channels",

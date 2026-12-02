@@ -192,9 +192,15 @@ class GeminiLiveTranscriber:
             return
 
         try:
+            live_config = self._build_live_config()
+            self._logger.info(
+                "Connecting Gemini Live session: model=%s, modalities=%s",
+                self._model,
+                live_config.response_modalities,
+            )
             async with self._client.aio.live.connect(
                 model=self._model,
-                config=self._build_live_config(),
+                config=live_config,
             ) as session:
                 if cancel_async_event.is_set():
                     return
@@ -202,6 +208,8 @@ class GeminiLiveTranscriber:
                 audio_done_event = asyncio.Event()
 
                 async def _send_audio() -> None:
+                    chunks_sent = 0
+                    bytes_sent = 0
                     while not self._cancel_event.is_set():
                         chunk = await asyncio.to_thread(recorder.read_chunk, 0.1)
                         if self._cancel_event.is_set():
@@ -215,13 +223,17 @@ class GeminiLiveTranscriber:
                         await session.send_realtime_input(
                             audio=types.Blob(data=chunk, mime_type=PCM_MIME_TYPE),
                         )
+                        chunks_sent += 1
+                        bytes_sent += len(chunk)
 
                     if not self._cancel_event.is_set():
                         await session.send_realtime_input(audio_stream_end=True)
+                        self._logger.info("Live audio stream ended: sent %d chunks (%d bytes)", chunks_sent, bytes_sent)
                         audio_done_event.set()
 
                 async def _receive_transcripts() -> None:
                     aiter = session.receive().__aiter__()
+                    got_turn_complete = False
 
                     async def _next_message() -> Any:
                         return await anext(aiter)
@@ -267,6 +279,15 @@ class GeminiLiveTranscriber:
                             try:
                                 response = completed_msg.result()
                             except StopAsyncIteration:
+                                # google-genai ends session.receive() after each turn_complete
+                                if (
+                                    got_turn_complete
+                                    and not audio_done_event.is_set()
+                                    and not cancel_async_event.is_set()
+                                ):
+                                    got_turn_complete = False
+                                    aiter = session.receive().__aiter__()
+                                    continue
                                 break
 
                             server_content = getattr(response, "server_content", None)
@@ -280,12 +301,13 @@ class GeminiLiveTranscriber:
                                 finished = bool(getattr(input_transcription, "finished", False))
                                 delta = self._tracker.add(text, finished=finished)
                                 if delta:
+                                    self._logger.info("Live transcript delta: %s...", delta[:50])
                                     await asyncio.to_thread(on_delta, delta)
 
-                            turn_done = bool(
-                                getattr(server_content, "turn_complete", False)
-                                or getattr(server_content, "generation_complete", False)
-                            )
+                            turn_complete = bool(getattr(server_content, "turn_complete", False))
+                            if turn_complete:
+                                got_turn_complete = True
+                            turn_done = turn_complete or bool(getattr(server_content, "generation_complete", False))
                             if turn_done:
                                 self._tracker.mark_turn_complete()
 
