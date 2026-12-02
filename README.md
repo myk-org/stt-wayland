@@ -9,7 +9,8 @@ Wayland-native Speech-to-Text daemon using Google Gemini API.
 - **Signal-based control**: Toggle recording via `SIGUSR1` signal
 - **State machine**: Clean state transitions (IDLE → RECORDING → TRANSCRIBING → TYPING)
 - **Desktop notifications**: Visual feedback for each state transition
-- **Google Gemini**: Fast transcription using Gemini 2.0 Flash
+- **Google Gemini**: Batch transcription using `gemini-2.5-flash` by default, plus Gemini Live API support via `--live`
+- **Live streaming mode**: Opt-in `--live` flag (or `STT_MODE=live`) streams raw 16 kHz mono 16-bit PCM over a WebSocket and types incremental deltas via `wtype` as you speak, without writing a WAV file to disk
 - **AI refinement**: Optional typo and grammar correction via `--refine`
 - **Inline AI instructions**: Speak custom AI instructions using a keyword separator
 - **Voice query mode**: Ask AI questions and get answers typed out via `--ask-keyword`
@@ -80,8 +81,12 @@ Create a `.env` file in the project root:
 
 ```env
 GEMINI_API_KEY=your_api_key_here
-STT_MODEL=gemini-2.5-flash       # Optional, this is the default
-STT_MAX_RECORDING=300             # Optional, max recording duration in seconds (default: 300 = 5 minutes)
+STT_MODEL=gemini-2.5-flash                # Optional, default batch model
+STT_MODE=batch                            # Optional, "batch" (default) or "live"
+GEMINI_LIVE_MODEL=gemini-2.5-flash-native-audio-latest  # Optional, default Live API model
+STT_LANGUAGE=en-US                        # Optional, BCP-47 language hint for live mode
+STT_LIVE_CLIPBOARD=false                  # Optional, copy full live transcript to clipboard on stop
+STT_MAX_RECORDING=300                     # Optional, max recording duration in seconds (default: 300 = 5 minutes)
 ```
 
 Or export the environment variable:
@@ -144,6 +149,25 @@ kill -USR1 $(cat $XDG_RUNTIME_DIR/stt-wayland.pid)
 ```
 
 ## Command-line Options
+
+### `--live`
+
+Enable opt-in live streaming transcription using the Gemini Live API (`v1beta` bidirectional WebSocket with `input_audio_transcription`). You can also enable this by setting `STT_MODE=live`. The default mode remains `STT_MODE=batch`.
+
+```bash
+stt-daemon --live
+```
+
+In live mode, `pw-record` or `parecord` streams raw 16 kHz mono 16-bit PCM directly to Gemini without writing a WAV file to disk. Incremental text deltas are typed via `wtype` while you speak.
+
+**Environment variables:**
+- `STT_MODE`: `batch` (default) or `live`
+- `GEMINI_LIVE_MODEL`: Live API model (default: `gemini-2.5-flash-native-audio-latest`). This model is the default because it streams word-by-word `input_transcription` deltas in real time while you speak. Other Live models such as `gemini-3.5-transcribe-live` or `gemini-4-live` also work, but they buffer finalized transcripts until pauses or end-of-speech.
+- `STT_LANGUAGE`: Optional BCP-47 language hint (for example, `en-US`)
+- `STT_LIVE_CLIPBOARD`: Set to `true` (default: `false`) to copy the full accumulated live transcript to the clipboard when recording stops
+
+**Incompatible flags:**
+- `--live` (or `STT_MODE=live`) cannot be combined with batch-only post-processing flags (`--refine`, `--format`, `--instruction-keyword`, `--ask-keyword`). Passing any of those with live mode exits with an error.
 
 ### `--refine`
 
@@ -225,14 +249,25 @@ kill -TERM $(cat $XDG_RUNTIME_DIR/stt-wayland.pid)
 
 ## Workflow
 
+### Batch mode (default)
+
 1. **First SIGUSR1**: Start recording (IDLE → RECORDING) - notification shown
 2. **Second SIGUSR1** (or auto-stop after max duration): Stop recording and transcribe (RECORDING → TRANSCRIBING) - notification shown
 3. **Auto-type**: Transcribed text is typed via `wtype` (or pasted via clipboard for multi-line output) - success notification shown
 4. **Return to IDLE**: Ready for next recording
 
+### Live mode (`--live` or `STT_MODE=live`)
+
+1. **First SIGUSR1**: Start streaming raw PCM audio to Gemini Live API (IDLE → RECORDING) - notification shown
+2. **Speak**: Incremental text deltas are typed via `wtype` as they arrive
+3. **Second SIGUSR1** (or auto-stop after max duration): Stop streaming and finalize remaining deltas (RECORDING → TRANSCRIBING) - notification shown
+4. **Return to IDLE**: Optionally copies the full accumulated transcript to the clipboard when `STT_LIVE_CLIPBOARD=true`, shows completion notification, and returns to IDLE
+
 Desktop notifications appear at each stage to provide visual feedback on the current state.
 
 ## State Machine
+
+Batch mode:
 
 ```
                                 ┌──max duration──┐
@@ -242,13 +277,18 @@ IDLE ──SIGUSR1──→ RECORDING ──SIGUSR1──→ TRANSCRIBING ──
   └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
+Live mode skips the final `TYPING` state because deltas are typed during `RECORDING` and finalized in `TRANSCRIBING` before returning directly to `IDLE`.
+
 ## Sway/SwayFX Integration
 
 Add to your Sway config:
 
 ```sway
-# Basic usage
+# Basic usage (batch mode)
 exec env GEMINI_API_KEY="<YOUR_KEY>" $HOME/.local/bin/stt-daemon
+
+# Live streaming mode (types text incrementally while speaking)
+exec env GEMINI_API_KEY="<YOUR_KEY>" $HOME/.local/bin/stt-daemon --live
 
 # With refinement
 exec env GEMINI_API_KEY="<YOUR_KEY>" $HOME/.local/bin/stt-daemon --refine
@@ -273,16 +313,18 @@ bindsym $mod+r exec pkill -USR1 stt-daemon
 
 ```
 src/stt_wayland/
-├── daemon.py           # Main daemon logic, signal handling, PID file
-├── state_machine.py    # Thread-safe state machine
-├── config.py           # Environment configuration
+├── daemon.py                # Main daemon logic, signal handling, PID file
+├── state_machine.py         # Thread-safe state machine
+├── config.py                # Environment configuration
 ├── audio/
-│   └── recorder.py     # pw-record/parecord wrapper
+│   └── recorder.py          # pw-record/parecord wrapper (WAV and raw PCM streaming)
 ├── transcription/
-│   └── gemini.py       # Google Gemini API client
+│   ├── gemini.py            # Google Gemini batch API client
+│   └── gemini_live.py       # Google Gemini Live API streaming client
 └── output/
-    ├── wtype.py        # wtype text output and clipboard paste
-    └── clipboard.py    # wl-copy clipboard operations
+    ├── wtype.py             # wtype text output and clipboard paste
+    ├── clipboard.py         # wl-copy clipboard operations
+    └── notify.py            # Desktop notifications via notify-send
 ```
 
 ## Development

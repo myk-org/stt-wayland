@@ -17,6 +17,15 @@ def _reset_env(monkeypatch: MonkeyPatch) -> None:
     This prevents environment variable pollution between tests.
     """
     # Clear any existing STT-related environment variables
-    for var in ["GEMINI_API_KEY", "STT_MODEL", "XDG_RUNTIME_DIR"]:
+    for var in [
+        "GEMINI_API_KEY",
+        "STT_MODEL",
+        "XDG_RUNTIME_DIR",
+        "STT_MODE",
+        "GEMINI_LIVE_MODEL",
+        "STT_LANGUAGE",
+        "STT_LIVE_CLIPBOARD",
+        "STT_MAX_RECORDING",
+    ]:
         monkeypatch.delenv(var, raising=False)
     return None
